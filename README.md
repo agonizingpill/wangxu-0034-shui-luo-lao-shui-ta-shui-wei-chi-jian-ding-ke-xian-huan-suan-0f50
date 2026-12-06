@@ -35,6 +35,17 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 查 `GET /towers/SHG-T01/strips`。依次通过 `POST /gauge-strips/{code}/calibration`、`GET /jobs/{id}`、`POST /gauge-strips/{code}/exchange` 确定安装。 `POST /towers/{code}/field-visits` 开观察板，经两条 `POST /field-visits/{code}/readings` 后管理员调用 `/handoff`。
 
+## 旧纸带复原
+
+老纸带上每笔只有抄读时刻、候选刻度和各自的辨认把握。`POST /towers/{code}/paper-tapes` 先把纸带钉到当年实际装上的尺及对应校准作业（必须在换装历史里），此后一律用那条曲线换算。逐笔 `POST /paper-tapes/{code}/entries` 登记原笔迹，两个独立读者各开一次离线辨字：`POST /paper-tapes/{code}/passes`、`POST /paper-tapes/{code}/passes/{pass_ref}/entries/{seq}/candidates`、`POST /paper-tapes/{code}/passes/{pass_ref}/sync`。
+
+`POST /paper-tapes/{code}/solve` 按每分钟 10 mm 的物理上限整卷求一条水位线：每笔只选一个读数，全卷相邻两笔的换算水位差不得超过时间间隔乘 10 mm。求解器在所有连得通的路径里取辨认把握之和最大的一条，而不是逐笔取最清楚的字——最清楚的字连起来会超出速率、形成锯齿；也不做平滑，短峰只要速率允许就保留。回复的 `explanations` 逐笔列出为了这条整卷走得通的线舍掉了哪个读法，以及原因是贴邻速率（`rate_limit_at_neighbour`）还是整链取舍（`chain_balance`）。
+
+迟到的辨字记录附着在**原笔**上，不会生成新笔；登记即把已解出的卷标为待重算并关闭当前派生水位，下一次 `solve` 从全部原笔和已同步候选整体重算，受牵连的前后段随之改变，报告里标明 `recomputed_after_late_reading` 与上一版次。读者发现某条候选读错时用 `DELETE /paper-tapes/{code}/passes/{pass_ref}/entries/{seq}/candidates?tick=...` 撤回，原候选保留 `voided_at` 时间戳而不删除。
+
+若同一笔在两个已同步的离线辨字里没有任何共同候选（`conflict`），或已定读数无论如何都拼不出满足速率上限的整卷（`infeasible`），本次推断整体撤下：派生水位记录 `withdrawn_at` 关闭保留，原笔迹和候选一律不动，卷置为 `review`，需人工复核后 `POST /paper-tapes/{code}/reopen` 才能继续。`GET /paper-tapes/{code}` 同时返回当前与已撤下的记录。
+
+
 | 技术 | 用途 |
 |---|---|
 | Python 3.12 / FastAPI | 设备、测量和复读交接 |
@@ -50,7 +61,7 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 PCHIP 用参考刻度点的单调差商决定节点斜率，再在相邻节点之间构造三次 Hermite 多项式，避免高阶全局拟合过冲。输入须至少五点、液位严格递增且覆盖整塔操作范围。worker 保存每段系数和输入 SHA-256，换装时复验摘要。读取按刻度查找对应弧段，拒绝两端外推；交接计算两个已转换水位的均值并限制差值在 8 mm 以内。
 
-`backend/domain/` 包含塔尺、标杆、换装、现场和交接，`backend/migrations/` 是实体，`backend/core/` 是账户与作业。实物尺状态枚举见 `domain/contracts.py` 和迁移 010。MIT License，见 [LICENSE](LICENSE)。
+`backend/domain/` 包含塔尺、标杆、换装、现场、交接和旧纸带复原，`backend/migrations/` 是实体，`backend/core/` 是账户与作业。纸带求解与数据库无关，单测见 `backend/tests/test_tape_solver.py`，在 `backend/` 下运行 `python -m pytest tests`。实物尺状态枚举见 `domain/contracts.py` 和迁移 010。MIT License，见 [LICENSE](LICENSE)。
 
 ## 目录结构
 
@@ -70,8 +81,12 @@ PCHIP 用参考刻度点的单调差商决定节点斜率，再在相邻节点�
 │   │   ├── level_curve.py     拟合标尺刻线到水位的换算曲线
 │   │   ├── double_reading.py  校验现场两名读者的独立读数
 │   │   ├── level_handoffs.py  生成可追溯的水位交班记录
+│   │   ├── tape_solver.py     按 10 mm/min 速率上限整卷求最高把握水位线
+│   │   ├── tape_reconstruction.py 旧纸带登记、整卷重算与推断撤回
+│   │   ├── tape_routes.py     旧纸带复原文 API
 │   │   ├── tasks.py           为 worker 注册本项目的异步任务
 │   │   └── seed.py            准备业务演示数据
+│   ├── tests/                 不依赖数据库的纸带求解单测
 │   ├── migrations/            按编号执行的 PostgreSQL 迁移，覆盖水塔量尺、更换记录及值班水位
 │   │   └── 001_core.sql       创建账号、审计事件和任务队列表
 │   └── scripts/               演示环境初始化命令

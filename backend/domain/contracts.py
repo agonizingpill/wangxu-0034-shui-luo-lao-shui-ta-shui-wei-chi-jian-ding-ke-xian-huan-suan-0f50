@@ -1,4 +1,5 @@
 """Typed gauge stock, reference rods and paired readings."""
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
@@ -46,3 +47,26 @@ class ReadingInput(Input):
     slip_ref: Key
     observed_gauge: Key
     tick: Tick
+
+
+class TapeRollInput(Input):
+    code: Key
+    tower: Key
+    gauge: Key
+    calibration_job: int = Field(gt=0)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class TapeEntryInput(Input):
+    seq: int = Field(ge=1, le=100000)
+    observed_at: datetime
+    handwriting: str = Field(min_length=1, max_length=1000)
+
+
+class TapePassInput(Input):
+    pass_ref: Key
+
+
+class TapeCandidateInput(Input):
+    tick: Tick
+    confidence: float = Field(gt=0, le=1, allow_inf_nan=False)
